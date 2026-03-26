@@ -1,0 +1,303 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Mini Managed Fleet System - Auto scaling, healing and monitoring
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: fleet-manager
+  AlertEmail:
+    Type: String
+    Description: Email address to receive fleet alerts
+
+Resources:
+
+  # ─── NETWORKING ───────────────────────────────────────────────
+  FleetVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-vpc
+
+  FleetSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref FleetVPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-subnet
+
+  FleetInternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  FleetVPCGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref FleetVPC
+      InternetGatewayId: !Ref FleetInternetGateway
+
+  FleetRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref FleetVPC
+
+  FleetRoute:
+    Type: AWS::EC2::Route
+    DependsOn: FleetVPCGatewayAttachment
+    Properties:
+      RouteTableId: !Ref FleetRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref FleetInternetGateway
+
+  FleetSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref FleetSubnet
+      RouteTableId: !Ref FleetRouteTable
+
+  # ─── SECURITY GROUP ───────────────────────────────────────────
+  FleetSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Fleet instance security group
+      VpcId: !Ref FleetVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-sg
+
+  # ─── DYNAMODB TABLE ───────────────────────────────────────────
+  FleetTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${ProjectName}-instances
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: instanceId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: instanceId
+          KeyType: HASH
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  FleetEventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${ProjectName}-events
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: eventId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: eventId
+          KeyType: HASH
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ─── SNS ALERT TOPIC ──────────────────────────────────────────
+  FleetAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub ${ProjectName}-alerts
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  # ─── IAM ROLE FOR LAMBDA ──────────────────────────────────────
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ProjectName}-lambda-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: FleetLambdaPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ec2:DescribeInstances
+                  - ec2:StartInstances
+                  - ec2:StopInstances
+                  - ec2:RunInstances
+                  - ec2:TerminateInstances
+                  - ec2:CreateTags
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:Scan
+                  - dynamodb:Query
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref FleetAlertTopic
+              - Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:DescribeAlarms
+                Resource: "*"
+
+  # ─── LAMBDA FUNCTION ──────────────────────────────────────────
+  AutoHealingLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${ProjectName}-auto-healer
+      Runtime: python3.11
+      Handler: index.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 60
+      Environment:
+        Variables:
+          FLEET_TABLE: !Ref FleetTable
+          EVENTS_TABLE: !Ref FleetEventsTable
+          SNS_TOPIC_ARN: !Ref FleetAlertTopic
+          SUBNET_ID: !Ref FleetSubnet
+          SECURITY_GROUP_ID: !Ref FleetSecurityGroup
+      Code:
+        ZipFile: |
+          import boto3
+          import os
+          import json
+          import uuid
+          from datetime import datetime
+
+          ec2 = boto3.client('ec2')
+          dynamodb = boto3.resource('dynamodb')
+          sns = boto3.client('sns')
+
+          def handler(event, context):
+              print(f"Auto-healer triggered: {json.dumps(event)}")
+              fleet_table = dynamodb.Table(os.environ['FLEET_TABLE'])
+              events_table = dynamodb.Table(os.environ['EVENTS_TABLE'])
+              sns_topic = os.environ['SNS_TOPIC_ARN']
+
+              alarm_state = event.get('detail', {}).get('state', {}).get('value', '')
+              instance_id = event.get('detail', {}).get('configuration', {}).get('metrics', [{}])[0].get('metricStat', {}).get('metric', {}).get('dimensions', {}).get('InstanceId', 'unknown')
+
+              if alarm_state == 'ALARM':
+                  response = ec2.run_instances(
+                      ImageId='ami-08b82e20afc4c4034',
+                      InstanceType='t2.micro',
+                      MinCount=1,
+                      MaxCount=1,
+                      SubnetId=os.environ['SUBNET_ID'],
+                      SecurityGroupIds=[os.environ['SECURITY_GROUP_ID']],
+                      TagSpecifications=[{
+                          'ResourceType': 'instance',
+                          'Tags': [
+                              {'Key': 'Name', 'Value': 'fleet-auto-healed'},
+                              {'Key': 'ManagedBy', 'Value': 'fleet-manager'}
+                          ]
+                      }]
+                  )
+
+                  new_instance_id = response['Instances'][0]['InstanceId']
+
+                  fleet_table.put_item(Item={
+                      'instanceId': new_instance_id,
+                      'status': 'starting',
+                      'createdAt': datetime.utcnow().isoformat(),
+                      'reason': 'auto-healed'
+                  })
+
+                  events_table.put_item(Item={
+                      'eventId': str(uuid.uuid4()),
+                      'type': 'AUTO_HEAL',
+                      'replacedInstance': instance_id,
+                      'newInstance': new_instance_id,
+                      'timestamp': datetime.utcnow().isoformat()
+                  })
+
+                  sns.publish(
+                      TopicArn=sns_topic,
+                      Subject='Fleet Auto-Heal Triggered',
+                      Message=f'Instance {instance_id} was unhealthy. Replacement {new_instance_id} has been launched automatically.'
+                  )
+
+              return {'statusCode': 200, 'body': 'Auto-healer executed'}
+
+  # ─── CLOUDWATCH ALARM ─────────────────────────────────────────
+  HighCPUAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-high-cpu
+      AlarmDescription: Triggers when CPU exceeds 80% for 2 consecutive periods
+      MetricName: CPUUtilization
+      Namespace: AWS/EC2
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref FleetAlertTopic
+
+# ─── OUTPUTS ──────────────────────────────────────────────────
+Outputs:
+  VPCId:
+    Value: !Ref FleetVPC
+    Export:
+      Name: !Sub ${ProjectName}-vpc-id
+
+  SubnetId:
+    Value: !Ref FleetSubnet
+    Export:
+      Name: !Sub ${ProjectName}-subnet-id
+
+  SecurityGroupId:
+    Value: !Ref FleetSecurityGroup
+    Export:
+      Name: !Sub ${ProjectName}-sg-id
+
+  FleetTableName:
+    Value: !Ref FleetTable
+    Export:
+      Name: !Sub ${ProjectName}-table
+
+  FleetEventsTableName:
+    Value: !Ref FleetEventsTable
+    Export:
+      Name: !Sub ${ProjectName}-events-table
+
+  SNSTopicArn:
+    Value: !Ref FleetAlertTopic
+    Export:
+      Name: !Sub ${ProjectName}-sns-topic
+
+  LambdaFunctionName:
+    Value: !Ref AutoHealingLambda
+    Export:
+      Name: !Sub ${ProjectName}-lambda

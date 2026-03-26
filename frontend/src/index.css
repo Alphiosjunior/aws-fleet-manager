@@ -1,0 +1,65 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+:root {
+  /* Colors */
+  --color-bg:           #0f1117;
+  --color-surface:      #1a1d27;
+  --color-border:       #2a2d3a;
+  --color-text-primary: #f0f2f5;
+  --color-text-secondary: #8b8fa8;
+  --color-accent:       #4f8ef7;
+  --color-healthy:      #34c97a;
+  --color-warning:      #f5a623;
+  --color-danger:       #e05252;
+  --color-stopping:     #8b8fa8;
+
+  /* Spacing — strict 8pt scale */
+  --space-1: 8px;
+  --space-2: 16px;
+  --space-3: 24px;
+  --space-4: 32px;
+  --space-5: 40px;
+  --space-6: 48px;
+
+  /* Typography */
+  --font-base: 'Inter', sans-serif;
+  --text-xs:   12px;
+  --text-sm:   14px;
+  --text-md:   16px;
+  --text-lg:   20px;
+  --text-xl:   24px;
+  --text-2xl:  32px;
+
+  /* Radius — one value used everywhere */
+  --radius: 8px;
+
+  /* Shadow — one elevation style */
+  --shadow: 0 1px 3px rgba(0,0,0,0.4);
+}
+
+body {
+  font-family: var(--font-base);
+  background-color: var(--color-bg);
+  color: var(--color-text-primary);
+  font-size: var(--text-md);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font-family: var(--font-base);
+  cursor: pointer;
+  border: none;
+  outline: none;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
