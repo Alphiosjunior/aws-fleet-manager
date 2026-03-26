@@ -6,6 +6,16 @@ Built to demonstrate the core concepts behind AWS fleet management at scale.
 
 ---
 
+## Screenshots
+
+### Fleet Dashboard
+![Fleet Dashboard](docs/screenshots/dashboard.png)
+
+### API Documentation
+![API Docs](docs/screenshots/api-docs.png)
+
+---
+
 ## What It Does
 
 - Launches and manages EC2 instances via a REST API
@@ -125,4 +135,4 @@ aws cloudformation delete-stack --stack-name fleet-manager-stack --region us-eas
 
 ## Author
 
-Built as a portfolio project demonstrating AWS fleet management concepts.
+Built by **Alphiosjunior** as a portfolio project demonstrating AWS fleet management concepts.
